@@ -179,7 +179,10 @@ jobs:
                    device/realme/RMX2020/lineage_RMX2020.mk \
                    kernel/realme/RMX2020/arch/arm64/configs/RMX2020_defconfig \
                    vendor/realme/RMX2020/RMX2020-vendor.mk \
-                   hardware/mediatek/Android.mk; do
+                   vendor/realme/RMX2020-ims/RMX2020-ims.mk \
+                   hardware/mediatek/Android.bp \
+                   device/mediatek/sepolicy_vndr \
+                   device/lineage/sepolicy/common; do
             if [ -e "$f" ]; then echo "HAVE $f"; else echo "MISSING $f"; df -h /; exit 1; fi
           done
 
