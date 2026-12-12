@@ -160,6 +160,7 @@ jobs:
           rm -rf vendor/realme/RMX2020 && git clone https://github.com/szyryjn911/proprietary_vendor_realme_rmx2020.git -b seventeen vendor/realme/RMX2020
           rm -rf vendor/realme/RMX2020-ims && git clone https://github.com/szyryjn911/proprietary_vendor_realme_rmx2020-ims.git -b seventeen vendor/realme/RMX2020-ims
           rm -rf hardware/mediatek && git clone -b seventeen https://github.com/yaap/hardware_mediatek.git hardware/mediatek
+          rm -rf hardware/lineage/compat && git clone -b seventeen https://github.com/szyryjn911/hardware_lineage_compat.git hardware/lineage/compat
           rm -rf device/mediatek/sepolicy_vndr && git clone -b seventeen https://github.com/yaap/device_mediatek_sepolicy_vndr.git device/mediatek/sepolicy_vndr
           rm -rf device/lineage/sepolicy && git clone -b lineage-24.0 https://github.com/LineageOS/android_device_lineage_sepolicy device/lineage/sepolicy
           echo "=== the trees that landed"
@@ -181,6 +182,7 @@ jobs:
                    vendor/realme/RMX2020/RMX2020-vendor.mk \
                    vendor/realme/RMX2020-ims/RMX2020-ims.mk \
                    hardware/mediatek/Android.bp \
+                   hardware/lineage/compat/frameworks/compat.mk \
                    device/mediatek/sepolicy_vndr \
                    device/lineage/sepolicy/common; do
             if [ -e "$f" ]; then echo "HAVE $f"; else echo "MISSING $f"; df -h /; exit 1; fi
