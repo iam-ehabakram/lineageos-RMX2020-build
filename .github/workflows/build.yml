@@ -72,19 +72,43 @@ jobs:
 
       - name: 2. Install the build dependencies and repo
         run: |
+          set -euo pipefail
+          echo "=== the runner's own release"
+          . /etc/os-release && echo "$PRETTY_NAME"
           sudo apt-get update
-          # The list is Ubuntu 24.04 (noble) names: liblz4-tool and the bare libxml2
-          # package no longer have an installation candidate there.
-          sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache curl flex \
-            git git-lfs gnupg gperf imagemagick libelf-dev lz4 libncurses-dev \
-            libssl-dev libxml2-dev libxml2-utils lzop pngcrush rsync schedtool \
-            squashfs-tools xsltproc zip zlib1g-dev python3 python3-pyelftools \
-            ca-certificates openssl
-          # 32-bit and multilib extras are not needed for an arm64 build, so a missing
-          # one must not take the whole step down.
-          sudo apt-get install -y --no-install-recommends \
-            g++-multilib gcc-multilib lib32z1-dev lib32ncurses-dev || true
+          # Names checked against ubuntu-latest as it is now (Ubuntu 26.04, resolute):
+          # liblz4-tool, the bare libxml2 package and g++-multilib are no longer
+          # published there. lz4 and libxml2-dev replace the first two, and
+          # gcc-multilib carries the multilib bits.
+          PKGS="bc bison build-essential ccache curl flex \
+                git git-lfs gnupg gperf imagemagick libelf-dev lz4 libncurses-dev \
+                libssl-dev libxml2-dev libxml2-utils lzop pngcrush rsync schedtool \
+                squashfs-tools xsltproc zip zlib1g-dev python3 python3-pyelftools \
+                ca-certificates openssl gcc-multilib lib32z1-dev lib32ncurses-dev"
+
+          # Dry run first: name every package apt cannot resolve on this release and
+          # stop, instead of letting one dead name take the whole install down.
+          MISSING=""
+          for p in $PKGS; do
+            apt-cache show "$p" >/dev/null 2>&1 || MISSING="$MISSING $p"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "=== not available on this runner:$MISSING"
+            exit 1
+          fi
+          echo "=== every package resolves on $PRETTY_NAME, installing"
+
+          sudo apt-get install -y --no-install-recommends $PKGS
+
+          # Fail loudly rather than carry a half-installed toolchain into the build.
+          for p in $PKGS; do
+            if ! dpkg -s "$p" >/dev/null 2>&1; then echo "=== MISSING after install: $p"; exit 1; fi
+          done
+          for c in bc bison ccache flex gperf lzop pngcrush rsync schedtool xsltproc zip \
+                   python3 git git-lfs openssl; do
+            if ! command -v "$c" >/dev/null 2>&1; then echo "=== MISSING binary: $c"; exit 1; fi
+          done
+
           sudo curl -s https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
           sudo chmod a+x /usr/local/bin/repo
           repo --version | head -n 2
