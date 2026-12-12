@@ -1,0 +1,280 @@
+name: Build LineageOS 24 for RMX2020
+
+# Full LineageOS 24.0 (Android 17) build for the Realme C3 / RMX2020.
+#
+# Disk is the wall here: a GitHub-hosted runner has about 145 GB and a complete
+# Android 17 tree with every prebuilt is bigger than that. So the source is synced
+# in two passes, the second restoring the heavy prebuilts the compile reads, and the
+# repo metadata is dropped before the compile starts. df is printed at every stage.
+#
+# The device, kernel and vendor trees are the ones the maintainer (szyryjn911)
+# publishes for LineageOS 24, cloned after the sync.
+#
+# This workflow publishes nothing: no release, no tag, no upload anywhere. The ROM
+# leaves the run only as a workflow artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lineageos-rmx2020-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build LineageOS 24 (RMX2020)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: 1. Free the runner disk
+        run: |
+          echo "=== disk before"; df -h /
+          echo "=== toolchains on the runner image that this build never uses"
+          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/cabal /opt/stack \
+                   /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/Java* /opt/hostedtoolcache/Python \
+                   /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy \
+                   /usr/share/swift /opt/az /opt/microsoft /opt/pipx \
+                   /usr/local/aws-cli /usr/local/aws /usr/lib/google-cloud-sdk \
+                   /usr/local/share/powershell /usr/share/miniconda /usr/lib/mono \
+                   /opt/google/chrome /usr/local/share/boost /usr/local/share/chromium \
+                   /usr/local/lib/node_modules /var/lib/docker /var/lib/containerd; do
+            sudo du -sh "$d" 2>/dev/null || true
+          done
+          sudo rm -rf /usr/share/dotnet \
+                      /usr/local/lib/android \
+                      /opt/ghc /opt/cabal /opt/stack \
+                      /opt/hostedtoolcache/CodeQL \
+                      /opt/hostedtoolcache/Java* \
+                      /opt/hostedtoolcache/Python \
+                      /opt/hostedtoolcache/Ruby \
+                      /opt/hostedtoolcache/go \
+                      /opt/hostedtoolcache/PyPy \
+                      /usr/share/swift \
+                      /opt/az /opt/microsoft /opt/pipx \
+                      /usr/local/aws-cli /usr/local/aws \
+                      /usr/lib/google-cloud-sdk \
+                      /usr/local/share/powershell \
+                      /usr/share/miniconda /usr/lib/mono \
+                      /opt/google/chrome \
+                      /usr/local/share/boost /usr/local/share/chromium \
+                      /usr/local/lib/node_modules
+          sudo docker system prune -af || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+          echo "=== disk after"; df -h /
+
+      - name: 2. Install the build dependencies and repo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick libelf-dev liblz4-tool libncurses-dev \
+            libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
+            squashfs-tools xsltproc zip zlib1g-dev python3 python3-pyelftools \
+            ca-certificates openssl
+          sudo apt-get install -y --no-install-recommends lib32z1-dev lib32ncurses-dev || true
+          sudo curl -s https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+          repo --version | head -n 2
+          df -h /
+
+      - name: 3. Init the manifest and sync pass 1
+        run: |
+          mkdir -p ~/lineageos && cd ~/lineageos
+          git config --global user.name "iam-ehabakram"
+          git config --global user.email "ehabakram2010@gmail.com"
+          repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs -g default,-darwin,-mips,-notdefault
+
+          # Pass 1 leaves the heavy prebuilt projects out: the complete tree does not
+          # fit on the runner disk. They come back in step 5, from this same manifest.
+          mkdir -p .repo/local_manifests
+          cat << 'EOF' > .repo/local_manifests/defer.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <remove-project name="platform/prebuilts/clang/host/darwin-x86" />
+            <remove-project name="platform/prebuilts/go/darwin-x86" />
+            <remove-project name="platform/prebuilts/clang/host/linux-x86" />
+            <remove-project name="platform/prebuilts/rust-toolchain/linux-x86" />
+            <remove-project name="platform/prebuilts/sdk" />
+            <remove-project name="platform/prebuilts/ndk" />
+            <remove-project name="platform/prebuilts/qemu-kernel" />
+            <remove-project name="platform/prebuilts/android-emulator" />
+            <remove-project name="toolchain/pgo-profiles" />
+            <remove-project name="platform/test/vts-testcase/hal" />
+            <remove-project name="platform/test/vts-testcase/kernel" />
+          </manifest>
+          EOF
+
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
+          echo "=== disk after pass 1"; df -h /
+          du -sh ~/lineageos
+
+      - name: 4. Delete what the build never reads
+        run: |
+          cd ~/lineageos
+          rm -rf .repo/lfs/objects/*
+          find .repo/project-objects -type f -name "*.pack" -delete 2>/dev/null || true
+          rm -rf prebuilts/*/darwin-x86 prebuilts/*/*/darwin-x86
+          rm -rf prebuilts/*/windows* prebuilts/*/*/windows*
+          rm -rf pdk
+          echo "=== disk after the cleanup"; df -h /
+          du -sh .repo 2>/dev/null || true
+
+      - name: 5. Sync pass 2, the heavy prebuilts the compile reads
+        run: |
+          cd ~/lineageos
+          rm -f .repo/local_manifests/defer.xml
+          # One project per call, so a project missing from this manifest cannot kill
+          # the step; the check after the loop still fails fast if clang is absent.
+          for p in prebuilts/clang/host/linux-x86 \
+                   prebuilts/rust-toolchain/linux-x86 \
+                   prebuilts/sdk \
+                   prebuilts/ndk \
+                   prebuilts/qemu-kernel \
+                   prebuilts/android-emulator \
+                   toolchain/pgo-profiles \
+                   test/vts-testcase/hal \
+                   test/vts-testcase/kernel; do
+            echo "=== syncing $p"
+            repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch "$p" || echo "WARNING: could not sync $p"
+            df -h / | tail -n 1
+          done
+          echo "=== disk after pass 2"; df -h /
+          du -sh prebuilts/sdk prebuilts/clang/host/linux-x86 2>/dev/null || true
+          for f in prebuilts/clang/host/linux-x86 build/envsetup.sh; do
+            if [ -e "$f" ]; then echo "HAVE $f"; else echo "MISSING $f"; exit 1; fi
+          done
+
+      - name: 6. Clone the device, kernel and vendor trees
+        run: |
+          cd ~/lineageos
+          rm -rf device/realme/RMX2020 && git clone -b 17.0 https://github.com/szyryjn911/android_device_realme_RMX2020.git device/realme/RMX2020
+          rm -rf kernel/realme/RMX2020 && git clone -b 17.0 https://github.com/szyryjn911/android_kernel_realme_RMX2020.git kernel/realme/RMX2020 --depth=1
+          rm -rf vendor/realme/RMX2020 && git clone https://github.com/szyryjn911/proprietary_vendor_realme_rmx2020.git -b seventeen vendor/realme/RMX2020
+          rm -rf vendor/realme/RMX2020-ims && git clone https://github.com/szyryjn911/proprietary_vendor_realme_rmx2020-ims.git -b seventeen vendor/realme/RMX2020-ims
+          rm -rf hardware/mediatek && git clone -b seventeen https://github.com/yaap/hardware_mediatek.git hardware/mediatek
+          rm -rf device/mediatek/sepolicy_vndr && git clone -b seventeen https://github.com/yaap/device_mediatek_sepolicy_vndr.git device/mediatek/sepolicy_vndr
+          rm -rf device/lineage/sepolicy && git clone -b lineage-24.0 https://github.com/LineageOS/android_device_lineage_sepolicy device/lineage/sepolicy
+          echo "=== the trees that landed"
+          for d in device/realme/RMX2020 kernel/realme/RMX2020 vendor/realme/RMX2020 vendor/realme/RMX2020-ims hardware/mediatek device/mediatek/sepolicy_vndr device/lineage/sepolicy; do
+            printf '%-45s ' "$d"; if [ -d "$d" ]; then du -sh "$d" | cut -f1; else echo MISSING; fi
+          done
+          echo "=== disk after the device trees"; df -h /
+
+      - name: 7. Drop the repo metadata and the git history
+        run: |
+          cd ~/lineageos
+          du -sh .repo 2>/dev/null || true
+          rm -rf .repo
+          find . -name .git -prune -exec rm -rf {} + 2>/dev/null || true
+          echo "=== disk after dropping the git metadata"; df -h /
+          for f in build/envsetup.sh \
+                   device/realme/RMX2020/lineage_RMX2020.mk \
+                   kernel/realme/RMX2020/arch/arm64/configs/RMX2020_defconfig \
+                   vendor/realme/RMX2020/RMX2020-vendor.mk \
+                   hardware/mediatek/Android.mk; do
+            if [ -e "$f" ]; then echo "HAVE $f"; else echo "MISSING $f"; df -h /; exit 1; fi
+          done
+
+      - name: 8. Signing keys for this run
+        run: |
+          cd ~/lineageos
+          # Throwaway keys generated in the runner, used only for this build. No secret
+          # is read here and nothing is stored anywhere after the run.
+          if [ -f development/tools/make_key ]; then
+            mkdir -p "$HOME/.android-certs"
+            subject='/C=EG/ST=Giza/L=Giza/O=LineageOS/OU=Android/CN=LineageOS/emailAddress=ehabakram2010@gmail.com'
+            for x in releasekey platform shared media networkstack nfc testkey cyngn-priv-app bluetooth sdk_sandbox verifiedboot; do
+              if [ ! -f "$HOME/.android-certs/$x.pk8" ]; then
+                echo "" | ./development/tools/make_key "$HOME/.android-certs/$x" "$subject" >/dev/null 2>&1 || echo "WARNING: make_key $x failed"
+              fi
+            done
+            ls -1 "$HOME/.android-certs"
+            echo "PRODUCT_DEFAULT_DEV_CERTIFICATE=$HOME/.android-certs/releasekey" >> "$GITHUB_ENV"
+            # Newer LineageOS reads keys from vendor/lineage-priv/keys when the tree wants them.
+            if grep -rqs "lineage-priv/keys" vendor/lineage/config vendor/lineage/build 2>/dev/null; then
+              mkdir -p vendor/lineage-priv/keys
+              cp -n "$HOME"/.android-certs/* vendor/lineage-priv/keys/ 2>/dev/null || true
+              echo "copied the keys into vendor/lineage-priv/keys"
+            fi
+          else
+            echo "no make_key in the tree; the build signs with the default test keys"
+          fi
+
+      - name: 9. Choose where the build writes its output
+        run: |
+          echo "=== mounts"; df -h / || true; df -h /mnt 2>/dev/null || true
+          OUT="$HOME/lineageos/out"
+          # The root disk is nearly full once the tree is on it, so put the build output
+          # on the runner's second disk when that disk exists and has room for a build.
+          if [ -d /mnt ] && touch /mnt/.write-test 2>/dev/null; then
+            rm -f /mnt/.write-test
+            AVAIL=$(df -BG --output=avail /mnt 2>/dev/null | tail -1 | tr -dc '0-9')
+            echo "second disk free: ${AVAIL:-0}G"
+            if [ "${AVAIL:-0}" -ge 30 ]; then
+              OUT=/mnt/lineageos-out
+              mkdir -p "$OUT"
+            fi
+          else
+            echo "no writable second disk; keeping the output on the root disk"
+          fi
+          echo "OUT_DIR=$OUT" | tee -a "$GITHUB_ENV"
+          df -h / "$OUT" 2>/dev/null || df -h /
+
+      - name: 10. Build LineageOS 24
+        run: |
+          cd ~/lineageos
+          echo "building into OUT_DIR=$OUT_DIR"
+          echo "=== disk before the build"; df -h /; df -h "$OUT_DIR" 2>/dev/null || true
+          export USE_CCACHE=0
+          export WITH_DEXPREOPT=false
+          export _JAVA_OPTIONS="-Xmx6g"
+          source build/envsetup.sh
+
+          # Best effort: three legacy sdk libraries have no released-API tracking
+          # filegroups in an AOSP 17 tree, so soong cannot resolve their latest-API
+          # dependencies. Soong documents this flag for exactly that case.
+          for f in frameworks/base/media/lib/remotedisplay/Android.bp frameworks/base/libs/usb/Android.bp frameworks/base/location/lib/Android.bp; do
+            [ -f "$f" ] || continue
+            perl -0pi -e 's/(java_sdk_library \{\s*\n\s*name: "[^"]+",)/$1\n    unsafe_ignore_missing_latest_api: true,/' "$f"
+            if grep -q 'unsafe_ignore_missing_latest_api: true' "$f"; then echo "patched $f"; else echo "no patch applied to $f"; fi
+          done
+
+          if ! breakfast lineage_RMX2020-userdebug; then
+            echo "=== breakfast lineage_RMX2020-userdebug failed, reading the product names from the device tree"
+            grep -rhoE '^PRODUCT_NAME[[:space:]]*:=[[:space:]]*[A-Za-z0-9_.-]+' device/realme/RMX2020 2>/dev/null || true
+            PROD=$(grep -rhoE '^PRODUCT_NAME[[:space:]]*:=[[:space:]]*[A-Za-z0-9_.-]+' device/realme/RMX2020 2>/dev/null | awk '{print $3}' | sort -u | head -n 1)
+            echo "product found: ${PROD:-none}"
+            if [ -n "$PROD" ]; then lunch "${PROD}-userdebug"; fi
+          fi
+          echo "TARGET_PRODUCT=$TARGET_PRODUCT  TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
+          mka bacon -j"$(nproc --all)"
+
+      - name: 11. Collect the ROM outputs
+        if: ${{ success() }}
+        run: |
+          mkdir -p out-artifacts
+          PROD="${OUT_DIR:-$HOME/lineageos/out}/target/product/RMX2020"
+          ls -lh "$PROD" 2>/dev/null || true
+          cp -v "$PROD"/lineage-*.zip out-artifacts/ || true
+          cp -v "$PROD"/boot.img out-artifacts/ || true
+          cp -v "$PROD"/recovery.img out-artifacts/ || true
+          cp -v "$PROD"/dtbo.img out-artifacts/ || true
+          ls -lh out-artifacts
+          df -h /
+
+      - name: 12. Upload the ROM as a build artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LineageOS-24-RMX2020-${{ github.run_number }}
+          path: out-artifacts
+          if-no-files-found: warn
+          retention-days: 14
