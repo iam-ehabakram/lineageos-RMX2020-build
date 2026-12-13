@@ -185,8 +185,8 @@ jobs:
           rm -rf prebuilts/*/darwin-x86 prebuilts/*/*/darwin-x86
           rm -rf prebuilts/*/windows* prebuilts/*/*/windows*
           rm -rf pdk
-          # CTS is not part of a device build and is one of the largest trees here.
-          rm -rf cts
+          # Not deleting cts: soong still resolves cts_defaults and
+          # cts_error_prone_rules from it for the test modules in packages/modules.
           echo "=== disk after the cleanup"; df -h /
           du -sh .repo 2>/dev/null || true
 
