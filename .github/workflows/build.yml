@@ -65,6 +65,7 @@ jobs:
                       /usr/local/share/boost /usr/local/share/chromium \
                       /usr/local/lib/node_modules
           sudo docker system prune -af || true
+          sudo rm -rf /opt/hostedtoolcache
           sudo rm -rf /var/lib/docker /var/lib/containerd
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
@@ -119,7 +120,9 @@ jobs:
           mkdir -p ~/lineageos && cd ~/lineageos
           git config --global user.name "iam-ehabakram"
           git config --global user.email "ehabakram2010@gmail.com"
-          repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs -g default,-darwin,-mips,-notdefault
+          # --depth=1: run 9 filled the 145 GB runner disk during this sync. The
+          # history is not needed to compile, so fetch only the tip of each project.
+          repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs --depth=1 -g default,-darwin,-mips,-notdefault
 
           # Pass 1 leaves the heavy prebuilt projects out: the complete tree does not
           # fit on the runner disk. They come back in step 5, from this same manifest.
@@ -141,9 +144,38 @@ jobs:
           </manifest>
           EOF
 
-          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
+          echo "=== disk before pass 1"; df -h /
+
+          # Run 9 ran the disk dry in this sync and its whole step log was lost, so
+          # watch the free space and stop while there is still room to upload the log.
+          ( while :; do
+              sleep 60
+              FREE=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+              echo "=== watchdog $(date -u +%H:%M:%S) free=${FREE}G"
+              if [ "${FREE:-0}" -lt 8 ]; then
+                echo "=== under 8 GB free, stopping the sync so this log survives"
+                df -h /
+                du -sh ~/lineageos 2>/dev/null || true
+                du -sh ~/lineageos/.repo 2>/dev/null || true
+                du -sh ~/lineageos/.repo/lfs 2>/dev/null || true
+                du -sh ~/lineageos/prebuilts 2>/dev/null || true
+                pkill -f "repo sync" || true
+                exit 1
+              fi
+            done ) &
+          WATCHDOG=$!
+
+          sync_rc=0
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune || sync_rc=$?
+          kill "$WATCHDOG" 2>/dev/null || true
+          if [ "$sync_rc" -ne 0 ]; then
+            echo "=== repo sync pass 1 exited $sync_rc"
+            df -h /
+            exit "$sync_rc"
+          fi
           echo "=== disk after pass 1"; df -h /
-          du -sh ~/lineageos
+          du -sh ~/lineageos 2>/dev/null || true
+          du -sh ~/lineageos/.repo 2>/dev/null || true
 
       - name: 4. Delete what the build never reads
         run: |
