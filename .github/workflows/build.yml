@@ -194,15 +194,14 @@ jobs:
           rm -f .repo/local_manifests/defer.xml
           # One project per call, so a project missing from this manifest cannot kill
           # the step; the check after the loop still fails fast if clang is absent.
+          # The emulator, the qemu kernels and the VTS test cases are not part of a
+          # device build, and run 10 showed only 20 GB left after fetching them.
+          # Leaving them out keeps that space for out/.
           for p in prebuilts/clang/host/linux-x86 \
                    prebuilts/rust-toolchain/linux-x86 \
                    prebuilts/sdk \
                    prebuilts/ndk \
-                   prebuilts/qemu-kernel \
-                   prebuilts/android-emulator \
-                   toolchain/pgo-profiles \
-                   test/vts-testcase/hal \
-                   test/vts-testcase/kernel; do
+                   toolchain/pgo-profiles; do
             echo "=== syncing $p"
             repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch "$p" || echo "WARNING: could not sync $p"
             df -h / | tail -n 1
@@ -313,15 +312,50 @@ jobs:
             if grep -q 'unsafe_ignore_missing_latest_api: true' "$f"; then echo "patched $f"; else echo "no patch applied to $f"; fi
           done
 
-          if ! breakfast lineage_RMX2020-userdebug; then
-            echo "=== breakfast lineage_RMX2020-userdebug failed, reading the product names from the device tree"
-            grep -rhoE '^PRODUCT_NAME[[:space:]]*:=[[:space:]]*[A-Za-z0-9_.-]+' device/realme/RMX2020 2>/dev/null || true
-            PROD=$(grep -rhoE '^PRODUCT_NAME[[:space:]]*:=[[:space:]]*[A-Za-z0-9_.-]+' device/realme/RMX2020 2>/dev/null | awk '{print $3}' | sort -u | head -n 1)
-            echo "product found: ${PROD:-none}"
-            if [ -n "$PROD" ]; then lunch "${PROD}-userdebug"; fi
+          # LineageOS 24 reads a lunch combo as <product>-<release>-<variant>. The old
+          # <product>-<variant> form is parsed as product-release, leaves the variant
+          # empty and is rejected with "Invalid lunch combo" - which is how run 10
+          # failed. The release comes from the tree's own release configs (cp2a today).
+          RELEASE=$(ls vendor/lineage/release/release_configs/*.textproto 2>/dev/null | head -n 1 | xargs -r -n 1 basename | sed 's/\.textproto$//')
+          echo "=== release config in this tree: ${RELEASE:-none}"
+          LUNCHED=0
+          for combo in "lineage_RMX2020-${RELEASE}-userdebug" lineage_RMX2020-trunk_staging-userdebug; do
+            [ "$combo" = "lineage_RMX2020--userdebug" ] && continue
+            echo "=== trying lunch $combo"
+            if lunch "$combo"; then LUNCHED=1; break; fi
+          done
+          if [ "$LUNCHED" -ne 1 ]; then
+            echo "=== no lunch combo worked; the products this tree knows:"
+            list_products 2>&1 | head -n 40 || true
+            exit 1
           fi
-          echo "TARGET_PRODUCT=$TARGET_PRODUCT  TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
-          mka bacon -j"$(nproc --all)"
+          echo "TARGET_PRODUCT=$TARGET_PRODUCT TARGET_RELEASE=$TARGET_RELEASE TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
+
+          # Same reason as the sync watchdog: stop before the disk is gone so this
+          # step's log survives the run.
+          ( while :; do
+              sleep 120
+              FREE=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+              echo "=== build watchdog $(date -u +%H:%M:%S) free=${FREE}G"
+              if [ "${FREE:-0}" -lt 3 ]; then
+                echo "=== under 3 GB free, stopping the build so this log survives"
+                df -h /
+                du -sh "$OUT_DIR" 2>/dev/null || true
+                pkill -f soong_ui || true
+                pkill -f ninja || true
+                exit 1
+              fi
+            done ) &
+          BUILD_WATCH=$!
+          build_rc=0
+          mka bacon -j"$(nproc --all)" || build_rc=$?
+          kill "$BUILD_WATCH" 2>/dev/null || true
+          if [ "$build_rc" -ne 0 ]; then
+            echo "=== mka bacon exited $build_rc"
+            df -h /
+            du -sh "$OUT_DIR" 2>/dev/null || true
+            exit "$build_rc"
+          fi
 
       - name: 11. Collect the ROM outputs
         if: ${{ success() }}
