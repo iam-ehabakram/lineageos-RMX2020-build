@@ -196,14 +196,19 @@ jobs:
           rm -f .repo/local_manifests/defer.xml
           # One project per call, so a project missing from this manifest cannot kill
           # the step; the check after the loop still fails fast if clang is absent.
-          # The emulator, the qemu kernels and the VTS test cases are not part of a
-          # device build, and run 10 showed only 20 GB left after fetching them.
-          # Leaving them out keeps that space for out/.
+          # Every project the manifest lists has to be here: soong resolves the whole
+          # module graph, so a missing tree fails the build even when a device build
+          # would never read it (run #13 died on "libvts_vintf_test_common" from
+          # test/vts-testcase/hal).
           for p in prebuilts/clang/host/linux-x86 \
                    prebuilts/rust-toolchain/linux-x86 \
                    prebuilts/sdk \
                    prebuilts/ndk \
-                   toolchain/pgo-profiles; do
+                   prebuilts/qemu-kernel \
+                   prebuilts/android-emulator \
+                   toolchain/pgo-profiles \
+                   test/vts-testcase/hal \
+                   test/vts-testcase/kernel; do
             echo "=== syncing $p"
             repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch "$p" || echo "WARNING: could not sync $p"
             df -h / | tail -n 1
